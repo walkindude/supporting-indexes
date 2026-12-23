@@ -1,0 +1,63 @@
+--------------
+CREATE TABLE orders (id INT PRIMARY KEY, status VARCHAR(20))
+--------------
+
+--------------
+INSERT INTO orders VALUES (1, 'paid')
+--------------
+
+--------------
+ALTER TABLE orders ADD COLUMN priority INT DEFAULT 42, ALGORITHM=INSTANT
+--------------
+
+--------------
+ALTER TABLE orders ADD INDEX (status), ALGORITHM=INSTANT
+--------------
+
+ERROR 1845 (0A000) at line 8: ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE.
+--------------
+ALTER TABLE orders ADD INDEX (status), ALGORITHM=INPLACE, LOCK=NONE
+--------------
+
+--------------
+ALTER TABLE orders MODIFY status VARCHAR(63), ALGORITHM=INPLACE, LOCK=NONE
+--------------
+
+--------------
+ALTER TABLE orders MODIFY status VARCHAR(64), ALGORITHM=INPLACE, LOCK=NONE
+--------------
+
+ERROR 1846 (0A000) at line 13: ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.
+--------------
+ALTER TABLE orders MODIFY status VARCHAR(100), ALGORITHM=COPY, LOCK=NONE
+--------------
+
+ERROR 1846 (0A000) at line 16: LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED.
+--------------
+ALTER TABLE orders MODIFY status VARCHAR(100) NOT NULL DEFAULT 'new', ALGORITHM=COPY
+--------------
+
+--------------
+SET @id = (SELECT table_id FROM information_schema.innodb_tables WHERE name = 'test/orders')
+--------------
+
+--------------
+ALTER TABLE orders MODIFY status VARCHAR(200) NOT NULL DEFAULT 'new', ALGORITHM=INPLACE, LOCK=NONE
+--------------
+
+--------------
+SELECT table_id <> @id AS rebuilt FROM information_schema.innodb_tables WHERE name = 'test/orders'
+--------------
+
+rebuilt
+0
+--------------
+ALTER TABLE orders MODIFY status VARCHAR(210), ALGORITHM=INPLACE, LOCK=NONE
+--------------
+
+--------------
+SELECT table_id <> @id AS rebuilt FROM information_schema.innodb_tables WHERE name = 'test/orders'
+--------------
+
+rebuilt
+1
