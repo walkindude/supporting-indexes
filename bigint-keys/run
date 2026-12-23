@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# ./run                  every version in versions.txt
+# ./run mysql:8.4.13     just one
+# Needs Docker and bash, nothing else. If Docker Hub rate-limits you:
+#   REGISTRY=mirror.gcr.io/library/ ./run
+set -uo pipefail
+cd "$(dirname "$0")" || exit
+docker info >/dev/null 2>&1 || { echo "Docker isn't running." >&2; exit 2; }
+
+status=0
+for image in ${*:-$(cat versions.txt)}; do
+  echo "== $image"
+  bash run-one.sh "$image" || status=1
+done
+[ "$status" = 0 ] && echo "PASSED" || echo "FAILED"
+exit "$status"
