@@ -12,7 +12,7 @@ The exit code is 0 only if everything passed.
 | | Postgres | MySQL |
 |---|---|---|
 | The counter | `serial` keeps an integer sequence, identity columns don't | `MODIFY` drops `AUTO_INCREMENT`, in strict mode and not |
-| Swapping in a new column | handing the sequence over, or failing to | |
+| Adding a new column and swapping it in | handing the sequence over, or failing to | |
 | `order_items.order_id` still an `int` | with and without a foreign key | with a foreign key, and without one in strict mode and not |
 | Transactions | `setval` isn't rolled back | `ALTER TABLE` commits |
 

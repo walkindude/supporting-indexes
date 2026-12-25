@@ -44,7 +44,7 @@ setup "CREATE TABLE by_serial (id serial); ALTER TABLE by_serial ALTER COLUMN id
 returns "finds serial and hand-made ones, and only those" \
         $'by_serial_id_seq|by_serial|id\nhand_made|by_hand|id' "$(cat postgres/find-leftovers.sql)"
 
-# The long way round, up to and including the swap.
+# A new bigint column takes over from id, up to and including the swap.
 swap="CREATE TABLE orders (id serial PRIMARY KEY, status text); $items
       INSERT INTO orders (status) VALUES ('old'), ('old');
       ALTER TABLE orders ADD COLUMN new_id bigint;
@@ -62,7 +62,7 @@ swap="CREATE TABLE orders (id serial PRIMARY KEY, status text); $items
       ALTER TABLE orders ALTER COLUMN old_id DROP DEFAULT;
       COMMIT;"
 
-scenario "the long way round: the sequence is handed over, but still an integer"
+scenario "adding a new column: the sequence is handed over, but still an integer"
 setup   "$swap"
 refuses "the old column can't go while it owns the sequence" "cannot drop column old_id" \
         "ALTER TABLE orders DROP COLUMN old_id"
@@ -74,7 +74,7 @@ check_catches
 setup   "ALTER SEQUENCE orders_id_seq AS bigint"
 check_passes
 
-scenario "the long way round: the sequence is cut loose instead of handed over"
+scenario "adding a new column: the sequence is cut loose instead of handed over"
 setup   "$swap ALTER SEQUENCE orders_id_seq OWNED BY NONE; ALTER SEQUENCE orders_id_seq AS bigint;
          ALTER TABLE orders DROP COLUMN old_id;"
 returns "pg_get_serial_sequence finds nothing" yes \
