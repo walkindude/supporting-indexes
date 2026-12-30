@@ -1,5 +1,6 @@
 // What the tests use to set up the database, make two people collide, and compare results.
 using System.Data;
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -40,10 +41,11 @@ static class Harness
     }
 
     public static PooledDbContextFactory<AppDb> Factory(
-        Action<NpgsqlDbContextOptionsBuilder>? npgsql = null, string defaultLevel = "read committed", Func<Task>? beforeSaving = null) =>
+        Action<NpgsqlDbContextOptionsBuilder>? npgsql = null, string defaultLevel = "read committed",
+        Func<Task>? beforeSaving = null, Action? afterCommit = null) =>
         new(new DbContextOptionsBuilder<AppDb>()
             .UseNpgsql($"Host=127.0.0.1;Username=postgres;Database=tests;Options=-c default_transaction_isolation={defaultLevel.Replace(" ", "\\ ")}", npgsql)
-            .AddInterceptors(new BeforeSaving(beforeSaving ?? (() => Task.CompletedTask)))
+            .AddInterceptors(new BeforeSaving(beforeSaving ?? (() => Task.CompletedTask)), new AfterCommit(afterCommit ?? (() => { })))
             .Options);
 
     // Two people do something at the same time, and neither saves until both have read.
@@ -69,6 +71,19 @@ static class Harness
             try { await work(db); return 0; }
             catch (Exception e) when (Postgres(e)?.SqlState == PostgresErrorCodes.SerializationFailure) { return 1; }
         }
+    }
+
+    // The first commit goes through, but the application gets the error that Npgsql raises when it loses the
+    // connection. This only simulates it: the connection is fine.
+    public static PooledDbContextFactory<AppDb> LosesTheFirstCommitReply()
+    {
+        var lost = false;
+        return Factory(o => o.EnableRetryOnFailure(), afterCommit: () =>
+        {
+            if (lost) return;
+            lost = true;
+            throw new NpgsqlException("Exception while reading from stream", new IOException());
+        });
     }
 
     // Runs work at serializable until it goes through, and meanwhile just before it saves for the first time.
@@ -119,6 +134,16 @@ static class Harness
         {
             await action();
             return result;
+        }
+    }
+
+    class AfterCommit(Action action) : DbTransactionInterceptor
+    {
+        public override Task TransactionCommittedAsync(
+            DbTransaction tx, TransactionEndEventData e, CancellationToken cancel = default)
+        {
+            action();
+            return Task.CompletedTask;
         }
     }
 }

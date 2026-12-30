@@ -48,6 +48,17 @@ Check("one at serializable, one at read committed: overbooked",
         db => db.In(Serializable, () => Book(db, 1, "Ada")),
         db => db.In(ReadCommitted, () => Book(db, 1, "Grace"))));
 
+await Start(seats: 1);
+Check("one at serializable, one locking the workshop at read committed: overbooked",
+    new(Bookings: 2, Seats: 1, Aborted: 0),
+    await Race(
+        db => db.In(Serializable, () => Book(db, 1, "Ada")),
+        db => db.In(ReadCommitted, async () =>
+        {
+            await db.Database.ExecuteSqlAsync($"""SELECT FROM "Workshops" WHERE "Id" = 1 FOR UPDATE""");
+            await Book(db, 1, "Grace");
+        })));
+
 Title("Somebody books the second seat while an admin lowers the seats to one");
 
 await Start(seats: 2, booked: 1);
@@ -90,6 +101,30 @@ Check("a transaction of your own, without an execution strategy: EF Core refuses
         await using var db = factory.CreateDbContext();
         await db.In(Serializable, () => Book(db, 1, "Ada"));
     }));
+
+Title("The commit goes through, but the reply never arrives (simulated), so EF Core tries again");
+
+await Start(seats: 1);
+Check("Ada booked the last seat: she's told that it's full",
+    false, await LosesTheFirstCommitReply().InTransaction(db => Book(db, 1, "Ada")));
+Check("...but the seat is hers", 1, await SeatsOf("Ada"));
+
+await Start(seats: 10);
+await LosesTheFirstCommitReply().InTransaction(db => Book(db, 1, "Ada"));
+Check("there are seats left: she gets two", 2, await SeatsOf("Ada"));
+
+await Start(seats: 10);
+await Sql("""CREATE UNIQUE INDEX one_each ON "Bookings" ("WorkshopId", "Attendee")""");
+Check("there are seats left, and a unique index: she gets an error",
+    "duplicate key value violates unique constraint \"one_each\"",
+    await ErrorOf(() => LosesTheFirstCommitReply().InTransaction(db => Book(db, 1, "Ada"))));
+Check("...but one seat is hers", 1, await SeatsOf("Ada"));
+
+await Start(seats: 1);
+var requestId = Guid.NewGuid();
+Check("the outcome is saved under a request ID: she's told that she booked it",
+    true, await LosesTheFirstCommitReply().InTransaction(db => Once(db, requestId, () => Book(db, 1, "Ada"))));
+Check("...and only once", 1, await SeatsOf("Ada"));
 
 Title("Refusing transactions that aren't serializable, with require-serializable.sql");
 
