@@ -1,0 +1,223 @@
+-- Nobody thought of putting an index on orders.customer_id.
+CREATE TABLE customers (id bigint PRIMARY KEY, email text NOT NULL, city text NOT NULL);
+CREATE TABLE
+CREATE TABLE orders (id bigint PRIMARY KEY, customer_id bigint NOT NULL, email text NOT NULL);
+CREATE TABLE
+CREATE INDEX ON customers (email);
+CREATE INDEX
+CREATE INDEX ON orders (email);
+CREATE INDEX
+-- Runs two checks on a query. The original looks for a sequential scan with a filter.
+-- The improved one, same as in check.sql, looks for any sequential scan, or any other
+-- scan that filters without looking anything up in an index.
+CREATE FUNCTION check_query(query text, OUT original text, OUT improved text)
+LANGUAGE plpgsql SET enable_seqscan = off AS $$
+DECLARE
+  plan jsonb;
+BEGIN
+  EXECUTE 'EXPLAIN (GENERIC_PLAN, FORMAT JSON) ' || query INTO plan;
+  SELECT
+    CASE WHEN bool_or(scan->>'Node Type' = 'Seq Scan' AND scan ? 'Filter') THEN 'FAIL' ELSE 'pass' END,
+    CASE WHEN bool_or(scan->>'Node Type' = 'Seq Scan'
+         OR (scan ? 'Filter' AND NOT scan ?| ARRAY['Index Cond', 'Recheck Cond']
+             AND NOT scan @?
+               '$.** ? (@."Node Type" == "Bitmap Index Scan")."Index Cond"')) THEN 'FAIL' ELSE 'pass' END
+  INTO original, improved
+  FROM jsonb_path_query(plan, 'strict $.** ? (exists(@."Relation Name"))') scan;
+END $$;
+CREATE FUNCTION
+-- All the orders of a customer: both checks catch it.
+SELECT * FROM check_query('SELECT * FROM orders WHERE customer_id = $1');
+ original | improved 
+----------+----------
+ FAIL     | FAIL
+(1 row)
+
+-- Only ten of them: Postgres walks the primary key instead, and the original check passes.
+SELECT * FROM check_query('SELECT * FROM orders WHERE customer_id = $1 ORDER BY id LIMIT 10');
+ original | improved 
+----------+----------
+ pass     | FAIL
+(1 row)
+
+SET enable_seqscan = off;
+SET
+EXPLAIN (COSTS OFF) SELECT * FROM orders WHERE customer_id = 1 ORDER BY id LIMIT 10;
+                  QUERY PLAN                  
+----------------------------------------------
+ Limit
+   ->  Index Scan using orders_pkey on orders
+         Filter: (customer_id = 1)
+(3 rows)
+
+-- A join: there is a sequential scan, but no filter on it.
+SELECT * FROM check_query('SELECT o.* FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.email = $1');
+ original | improved 
+----------+----------
+ pass     | FAIL
+(1 row)
+
+-- The check to run in CI fails...
+\! psql -X -v ON_ERROR_STOP=1 -f check.sql
+SET
+psql:check.sql:30: WARNING:  no index for: SELECT * FROM orders WHERE customer_id = $1 ORDER BY id LIMIT 10
+psql:check.sql:30: ERROR:  some queries have no index to use
+CONTEXT:  PL/pgSQL function inline_code_block line 27 at RAISE
+-- ...until the index is there.
+CREATE INDEX ON orders (customer_id, id);
+CREATE INDEX
+\! psql -X -v ON_ERROR_STOP=1 -f check.sql
+SET
+DO
+SELECT * FROM check_query('SELECT * FROM orders WHERE customer_id = $1');
+ original | improved 
+----------+----------
+ pass     | pass
+(1 row)
+
+SELECT * FROM check_query('SELECT o.* FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.email = $1');
+ original | improved 
+----------+----------
+ pass     | pass
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT * FROM orders WHERE customer_id = 1 ORDER BY id LIMIT 10;
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: id
+         ->  Bitmap Heap Scan on orders
+               Recheck Cond: (customer_id = 1)
+               ->  Bitmap Index Scan on orders_customer_id_id_idx
+                     Index Cond: (customer_id = 1)
+(7 rows)
+
+-- Caveat: a bare $1 takes the type of the column, which may not be what your application sends.
+CREATE EXTENSION citext;
+CREATE EXTENSION
+CREATE TABLE users (email citext PRIMARY KEY);
+CREATE TABLE
+SELECT * FROM check_query('SELECT * FROM users WHERE email = $1');
+ original | improved 
+----------+----------
+ pass     | pass
+(1 row)
+
+SELECT * FROM check_query('SELECT * FROM users WHERE email = $1::text');
+ original | improved 
+----------+----------
+ pass     | FAIL
+(1 row)
+
+-- Caveat: LIKE needs a real pattern, and the collation matters.
+CREATE TABLE products (name text COLLATE "en_US.utf8", code text COLLATE "C");
+CREATE TABLE
+CREATE INDEX ON products (name);
+CREATE INDEX
+CREATE INDEX ON products (code);
+CREATE INDEX
+SELECT * FROM check_query('SELECT * FROM products WHERE code LIKE $1');
+ original | improved 
+----------+----------
+ FAIL     | FAIL
+(1 row)
+
+SELECT * FROM check_query('SELECT * FROM products WHERE code LIKE ''abc%''');
+ original | improved 
+----------+----------
+ pass     | pass
+(1 row)
+
+SELECT * FROM check_query('SELECT * FROM products WHERE name LIKE ''abc%''');
+ original | improved 
+----------+----------
+ FAIL     | FAIL
+(1 row)
+
+-- Caveat: with row-level security, a superuser may get an index that the application can't use.
+CREATE ROLE app;
+CREATE ROLE
+GRANT SELECT ON products TO app;
+GRANT
+ALTER TABLE products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE
+CREATE POLICY everything ON products USING (code <> 'secret');
+CREATE POLICY
+SELECT * FROM check_query('SELECT * FROM products WHERE code LIKE ''abc%''');
+ original | improved 
+----------+----------
+ pass     | pass
+(1 row)
+
+SET ROLE app;
+SET
+SELECT * FROM check_query('SELECT * FROM products WHERE code LIKE ''abc%''');
+ original | improved 
+----------+----------
+ FAIL     | FAIL
+(1 row)
+
+RESET ROLE;
+RESET
+-- Caveat: ANALYZE on an empty table hides the missing index on customers.city. TRUNCATE brings it back.
+SELECT * FROM check_query('SELECT o.* FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.city = $1');
+ original | improved 
+----------+----------
+ pass     | FAIL
+(1 row)
+
+ANALYZE orders;
+ANALYZE
+SELECT * FROM check_query('SELECT o.* FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.city = $1');
+ original | improved 
+----------+----------
+ pass     | pass
+(1 row)
+
+TRUNCATE orders;
+TRUNCATE TABLE
+SELECT * FROM check_query('SELECT o.* FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.city = $1');
+ original | improved 
+----------+----------
+ pass     | FAIL
+(1 row)
+
+-- Pages read with a million orders, three of them from this customer: without the index, then with it.
+RESET enable_seqscan;
+RESET
+SET max_parallel_workers_per_gather = 0;
+SET
+CREATE FUNCTION pages_read(query text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+  plan jsonb;
+BEGIN
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' || query INTO plan;
+  RETURN (plan #> '{0,Plan,Shared Hit Blocks}')::int + (plan #> '{0,Plan,Shared Read Blocks}')::int;
+END $$;
+CREATE FUNCTION
+DROP INDEX orders_customer_id_id_idx;
+DROP INDEX
+INSERT INTO orders SELECT n, n % 300000 + 1, 'user' || n || '@example.com' FROM generate_series(1, 1000000) n;
+INSERT 0 1000000
+VACUUM ANALYZE orders;
+VACUUM
+SELECT count(*) FROM orders WHERE customer_id = 1;
+ count 
+-------
+     3
+(1 row)
+
+SELECT pages_read('SELECT * FROM orders WHERE customer_id = 1 ORDER BY id LIMIT 10');
+ pages_read 
+------------
+       8334
+(1 row)
+
+CREATE INDEX ON orders (customer_id, id);
+CREATE INDEX
+SELECT pages_read('SELECT * FROM orders WHERE customer_id = 1 ORDER BY id LIMIT 10');
+ pages_read 
+------------
+          9
+(1 row)

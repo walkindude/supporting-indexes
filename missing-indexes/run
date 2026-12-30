@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# ./run                  every version in versions.txt
+# ./run postgres:18.7    just one
+# Runs postgres.sql on each version and compares what comes back with
+# postgres.out. Exits with 1 if something came back different, and 2 if a
+# database didn't start or stopped halfway.
+# Needs Docker and bash, nothing else. If Docker Hub rate-limits you:
+#   REGISTRY=mirror.gcr.io/library/ ./run
+set -uo pipefail
+cd "$(dirname "$0")" || exit 2
+docker info >/dev/null 2>&1 || { echo "Docker isn't running." >&2; exit 2; }
+
+db=
+trap '[ -z "$db" ] || docker kill "$db" >/dev/null 2>&1' EXIT
+trap 'exit 130' INT TERM
+
+broken() { echo "BROKEN  $1: $2"; exit 2; }
+
+status=0
+for image in ${*:-$(cat versions.txt)}; do
+  # --rm deletes the container and its data as soon as it stops.
+  # Over TCP, because the image starts a temporary server without it first.
+  db=$(docker run -d --rm -e POSTGRES_HOST_AUTH_METHOD=trust -e PGHOST=127.0.0.1 -e PGUSER=postgres \
+    -v "$PWD:/tests:ro" -w /tests "${REGISTRY:-}$image") || broken "$image" "the container didn't start"
+  ready() { docker exec "$db" psql -c 'SELECT 1' >/dev/null 2>&1; }
+  for _ in $(seq 120); do ready && break; sleep 0.5; done
+  ready || broken "$image" "the database never came up"
+
+  out=$(docker exec "$db" sh -c 'psql -Xa -f postgres.sql 2>&1')
+  ready || broken "$image" "the database went away"
+
+  if diff postgres.out - <<<"$out"; then echo "ok      $image"; else echo "FAIL    $image"; status=1; fi
+  docker kill "$db" >/dev/null
+  db=
+done
+exit "$status"

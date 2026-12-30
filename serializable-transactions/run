@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# ./run                  every version in versions.txt
+# ./run postgres:18.7    just one
+# Builds the tests, then runs them against each version. Exits with 1 if a
+# test failed, and 2 if something didn't build or start.
+# Needs Docker and bash, nothing else. If Docker Hub rate-limits you:
+#   REGISTRY=mirror.gcr.io/library/ ./run
+set -uo pipefail
+cd "$(dirname "$0")" || exit 2
+docker info >/dev/null 2>&1 || { echo "Docker isn't running." >&2; exit 2; }
+
+db=
+trap '[ -z "$db" ] || docker kill "$db" >/dev/null 2>&1' EXIT
+trap 'exit 130' INT TERM
+
+broken() { echo "BROKEN  $1: $2"; exit 2; }
+
+docker build -q -t serializable-transactions . >/dev/null || broken tests "they didn't build"
+
+status=0
+for image in ${*:-$(cat versions.txt)}; do
+  echo "$image"
+  # --rm deletes the container and its data as soon as it stops.
+  db=$(docker run -d --rm -e POSTGRES_HOST_AUTH_METHOD=trust "${REGISTRY:-}$image") ||
+    broken "$image" "the container didn't start"
+  # Over TCP, because the image starts a temporary server without it first.
+  ready() { docker exec "$db" psql -h 127.0.0.1 -U postgres -c 'SELECT 1' >/dev/null 2>&1; }
+  for _ in $(seq 120); do ready && break; sleep 0.5; done
+  ready || broken "$image" "the database never came up"
+
+  docker run --rm --network "container:$db" serializable-transactions || status=1
+  ready || broken "$image" "the database went away"
+  docker kill "$db" >/dev/null
+  db=
+done
+exit "$status"

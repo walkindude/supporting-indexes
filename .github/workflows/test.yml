@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tests: [bigint-keys, table-rewrites]
+        tests: [bigint-keys, missing-indexes, serializable-transactions, table-rewrites]
     steps:
       - uses: actions/checkout@v7
       - run: ./${{ matrix.tests }}/run
