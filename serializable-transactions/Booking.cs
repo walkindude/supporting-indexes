@@ -4,11 +4,13 @@ using Microsoft.EntityFrameworkCore;
 
 class Workshop { public int Id { get; set; } public int Seats { get; set; } }
 class Booking { public int Id { get; set; } public int WorkshopId { get; set; } public required string Attendee { get; set; } }
+class Request { public Guid Id { get; set; } public bool Result { get; set; } }
 
 class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
 {
     public DbSet<Workshop> Workshops => Set<Workshop>();
     public DbSet<Booking> Bookings => Set<Booking>();
+    public DbSet<Request> Requests => Set<Request>();
 
     protected override void OnModelCreating(ModelBuilder model) =>
         model.Entity<Booking>().HasIndex(b => b.WorkshopId);
@@ -41,6 +43,19 @@ static class App
         workshop.Seats = seats;
         await db.SaveChangesAsync();
         return true;
+    }
+
+    // Remembers the outcome of a request in the same transaction, so that a retry can return it.
+    // The ID has to be chosen before the first attempt.
+    public static async Task<bool> Once(AppDb db, Guid requestId, Func<Task<bool>> work)
+    {
+        if (await db.Requests.FindAsync(requestId) is { } earlier)
+            return earlier.Result;
+
+        var result = await work();
+        db.Requests.Add(new Request { Id = requestId, Result = result });
+        await db.SaveChangesAsync();
+        return result;
     }
 
     // Runs all of it again, with a new DbContext, when Postgres says 40001.
