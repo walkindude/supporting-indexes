@@ -17,7 +17,8 @@ BEGIN
     CASE WHEN bool_or(scan->>'Node Type' = 'Seq Scan' AND scan ? 'Filter') THEN 'FAIL' ELSE 'pass' END,
     CASE WHEN bool_or(scan->>'Node Type' = 'Seq Scan'
          OR (scan ? 'Filter' AND NOT scan ?| ARRAY['Index Cond', 'Recheck Cond']
-             AND NOT scan @? '$.** ? (@."Node Type" == "Bitmap Index Scan")."Index Cond"')) THEN 'FAIL' ELSE 'pass' END
+             AND NOT scan @?
+               '$.** ? (@."Node Type" == "Bitmap Index Scan")."Index Cond"')) THEN 'FAIL' ELSE 'pass' END
   INTO original, improved
   FROM jsonb_path_query(plan, 'strict $.** ? (exists(@."Relation Name"))') scan;
 END $$;

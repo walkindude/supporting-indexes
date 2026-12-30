@@ -20,7 +20,8 @@ BEGIN
     CASE WHEN bool_or(scan->>'Node Type' = 'Seq Scan' AND scan ? 'Filter') THEN 'FAIL' ELSE 'pass' END,
     CASE WHEN bool_or(scan->>'Node Type' = 'Seq Scan'
          OR (scan ? 'Filter' AND NOT scan ?| ARRAY['Index Cond', 'Recheck Cond']
-             AND NOT scan @? '$.** ? (@."Node Type" == "Bitmap Index Scan")."Index Cond"')) THEN 'FAIL' ELSE 'pass' END
+             AND NOT scan @?
+               '$.** ? (@."Node Type" == "Bitmap Index Scan")."Index Cond"')) THEN 'FAIL' ELSE 'pass' END
   INTO original, improved
   FROM jsonb_path_query(plan, 'strict $.** ? (exists(@."Relation Name"))') scan;
 END $$;
@@ -59,9 +60,9 @@ SELECT * FROM check_query('SELECT o.* FROM customers c JOIN orders o ON o.custom
 -- The check to run in CI fails...
 \! psql -X -v ON_ERROR_STOP=1 -f check.sql
 SET
-psql:check.sql:29: WARNING:  no index for: SELECT * FROM orders WHERE customer_id = $1 ORDER BY id LIMIT 10
-psql:check.sql:29: ERROR:  some queries have no index to use
-CONTEXT:  PL/pgSQL function inline_code_block line 26 at RAISE
+psql:check.sql:30: WARNING:  no index for: SELECT * FROM orders WHERE customer_id = $1 ORDER BY id LIMIT 10
+psql:check.sql:30: ERROR:  some queries have no index to use
+CONTEXT:  PL/pgSQL function inline_code_block line 27 at RAISE
 -- ...until the index is there.
 CREATE INDEX ON orders (customer_id, id);
 CREATE INDEX

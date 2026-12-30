@@ -19,7 +19,8 @@ BEGIN
         ) scan
       WHERE scan->>'Node Type' = 'Seq Scan'
          OR (scan ? 'Filter' AND NOT scan ?| ARRAY['Index Cond', 'Recheck Cond']
-             AND NOT scan @? '$.** ? (@."Node Type" == "Bitmap Index Scan")."Index Cond"')
+             AND NOT scan @?
+               '$.** ? (@."Node Type" == "Bitmap Index Scan")."Index Cond"')
     ) THEN
       RAISE WARNING 'no index for: %', query;
       bad := true;
